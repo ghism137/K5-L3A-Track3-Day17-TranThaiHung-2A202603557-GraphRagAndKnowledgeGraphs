@@ -114,16 +114,17 @@ def approx_tokens(text: str) -> int:
 # --------------------------------------------------------------------------- cache
 def _load_cache() -> dict[str, dict]:
     global _cache
-    if _cache is None:
-        _cache = {}
-        if _CACHE_FILE.exists():
-            for line in _CACHE_FILE.read_text().splitlines():
-                try:
-                    row = json.loads(line)
-                    _cache[row["key"]] = row
-                except (json.JSONDecodeError, KeyError):
-                    continue
-    return _cache
+    with _lock:
+        if _cache is None:
+            _cache = {}
+            if _CACHE_FILE.exists():
+                for line in _CACHE_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        row = json.loads(line)
+                        _cache[row["key"]] = row
+                    except (json.JSONDecodeError, KeyError):
+                        continue
+        return _cache
 
 
 def _cache_key(model: str, system: str, prompt: str, max_tokens: int) -> str:
@@ -269,7 +270,7 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         row = {"key": key, "text": text, "in": tin, "out": tout, "sec": round(sec, 2)}
         with _lock:
             cache[key] = row
-            with _CACHE_FILE.open("a") as f:
+            with _CACHE_FILE.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return text
 

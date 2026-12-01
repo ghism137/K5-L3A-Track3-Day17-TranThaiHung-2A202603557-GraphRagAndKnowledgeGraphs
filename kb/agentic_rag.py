@@ -84,8 +84,35 @@ def _context(evidence: dict[str, dict]) -> str:
 def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict:
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
-    # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+    prev = "\n".join(
+        f"- step {i}: {h['action']}({h.get('arg', '')}) -> added {h.get('added', 0)}"
+        for i, h in enumerate(history, 1)
+    ) or "(none)"
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Previous actions:\n{prev}\n\n"
+        f"Evidence so far:\n{_context(evidence)}"
+    )
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="fast", max_tokens=256)
+    parsed = llm.parse_json(raw)
+    if not isinstance(parsed, dict):
+        # Fallback an toàn khi model trả lời không phải JSON: dừng để tránh lặp vô ích
+        return {"sufficient": False, "missing": "judge parse error", "action": "answer", "arg": ""}
+
+    sufficient = bool(parsed.get("sufficient", False))
+    action = str(parsed.get("action", "")).strip()
+    if sufficient:
+        # Khi đã đủ ngữ cảnh thì luôn chuyển sang trả lời
+        action = "answer"
+    elif action not in ("answer", "search", "open_page", "follow_links"):
+        action = "answer"
+
+    return {
+        "sufficient": sufficient,
+        "missing": str(parsed.get("missing", "")),
+        "action": action,
+        "arg": str(parsed.get("arg", "")),
+    }
 
 
 def answer(question: str, max_steps: int = 4) -> dict:
@@ -98,8 +125,44 @@ def answer(question: str, max_steps: int = 4) -> dict:
     3. generate(question, context). Record whether the last verdict was sufficient: that is the
        signal for *selective generation* (you may abstain when it is False).
     """
-    # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
+    evidence: dict[str, dict] = {c["id"]: c for c in tool_search(question)}
+    trace: list[dict] = []
+    sufficient = False
+
+    for _ in range(max_steps):
+        verdict = judge(question, evidence, trace)
+        sufficient = verdict["sufficient"]
+        action = verdict["action"]
+        arg = verdict["arg"]
+
+        if action == "answer":
+            trace.append({**verdict, "added": 0})
+            break
+
+        tool_fn = TOOLS.get(action)
+        hits = tool_fn(arg) if tool_fn else []
+        added = 0
+        for item in hits:
+            if item["id"] not in evidence:
+                evidence[item["id"]] = item
+                added += 1
+
+        trace.append({**verdict, "added": added})
+        if added == 0:
+            # Bị kẹt (hành động không mang lại bằng chứng mới) -> dừng vòng lặp
+            break
+
+    context = _context(evidence)
+    ans = generate(question, context)
+    pages = list(dict.fromkeys(c["slug"] for c in evidence.values()))
+    return {
+        "answer": ans,
+        "pages": pages,
+        "steps": len(trace),
+        "sufficient": sufficient,
+        "trace": trace,
+        "context_tokens": llm.approx_tokens(context),
+    }
 
 
 if __name__ == "__main__":
