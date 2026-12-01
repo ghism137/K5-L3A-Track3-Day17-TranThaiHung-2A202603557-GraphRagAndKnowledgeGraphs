@@ -45,8 +45,56 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    out: list[dict] = []
+    path: list[tuple[int, str]] = []  # (heading_level, heading_text) cho H2..H6
+    buf: list[str] = []
+    in_fence = False
+
+    def _flush() -> None:
+        body = "\n".join(buf).strip()
+        if not body:
+            return
+        breadcrumb = " > ".join([page["title"]] + [h for _, h in path])
+        if len(body) <= max_chars:
+            out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n{body}"))
+            return
+        # Chia section quá dài theo đoạn trống để không cắt ngang câu/code block nhỏ
+        piece: list[str] = []
+        piece_len = 0
+        for para in re.split(r"\n\s*\n", body):
+            sep = 2 if piece else 0
+            if piece and piece_len + sep + len(para) > max_chars:
+                out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n" + "\n\n".join(piece)))
+                piece = [para]
+                piece_len = len(para)
+            else:
+                piece.append(para)
+                piece_len += sep + len(para)
+        if piece:
+            out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n" + "\n\n".join(piece)))
+
+    for line in page["markdown"].splitlines():
+        if _FENCE.match(line):
+            # Không coi dòng bắt đầu bằng '#' bên trong code fence là heading
+            in_fence = not in_fence
+            buf.append(line)
+            continue
+        if not in_fence:
+            m = _HEADING.match(line)
+            if m:
+                _flush()
+                buf = []
+                level = len(m.group(1))
+                title = m.group(2).strip()
+                # H1 trùng với page["title"], chỉ lưu từ H2 trở xuống vào breadcrumb
+                path = [(lv, txt) for lv, txt in path if lv < level]
+                if level >= 2:
+                    path.append((level, title))
+                continue
+        buf.append(line)
+
+    _flush()
+    return out
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

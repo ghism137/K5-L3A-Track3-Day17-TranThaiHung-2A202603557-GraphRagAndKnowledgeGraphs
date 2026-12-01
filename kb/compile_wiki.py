@@ -86,8 +86,27 @@ def page_notes(page: dict) -> dict:
     """Summary, topics (filtered to TOPICS, default ['examples'] for example pages else
     ['getting-started']) and facts (list of str) for one page. Use the fast tier.
     Send the page as 'Title / slug / section / markdown (first ~6000 chars)' plus the topic list."""
-    # Part 4 — TODO: prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics
-    raise NotImplementedError("TODO(Part 4): prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics")
+    topic_list = "\n".join(f"- {k}: {v}" for k, v in TOPICS.items())
+    prompt = (
+        f"Title: {page['title']}\n"
+        f"Slug: {page['slug']}\n"
+        f"Section: {page.get('section', '')}\n\n"
+        f"Allowed topics:\n{topic_list}\n\n"
+        f"Markdown:\n{page['markdown'][:6000]}"
+    )
+    raw = llm.chat(prompt, system=NOTES_SYSTEM, tier="fast", max_tokens=600)
+    parsed = llm.parse_json(raw)
+    if not isinstance(parsed, dict):
+        parsed = {}
+
+    # Chỉ giữ các topic nằm trong từ vựng đóng TOPICS
+    topics = [t for t in parsed.get("topics", []) if isinstance(t, str) and t in TOPICS]
+    if not topics:
+        topics = ["examples"] if page.get("section") == "examples" else ["getting-started"]
+
+    facts = [str(f).strip() for f in parsed.get("facts", []) if str(f).strip()]
+    summary = str(parsed.get("summary", "")).strip()
+    return {"summary": summary, "topics": topics, "facts": facts}
 
 
 def enrich(pages: list[dict]) -> dict[str, dict]:
@@ -115,8 +134,29 @@ def find_near_duplicates(pages: list[dict], threshold: float = 0.5) -> dict[str,
     (so timeline-js-* wins over timeline-react-*). Compare only pages from different sections
     to keep it fast. Never map a canonical page to something else.
     """
-    # Part 4 — TODO: pairwise Jaccard on shingles across sections
-    raise NotImplementedError("TODO(Part 4): pairwise Jaccard on shingles across sections")
+    ordered = sorted(pages, key=lambda p: p["slug"])
+    page_shingles = [shingles(p["markdown"], n=5) for p in ordered]
+    dup: dict[str, str] = {}
+
+    for i, p_canon in enumerate(ordered):
+        s_canon = p_canon["slug"]
+        if s_canon in dup or not page_shingles[i]:
+            # Trang đã là bản sao của trang khác thì không làm canonical
+            continue
+        sec_i = p_canon.get("section", "")
+        sh_i = page_shingles[i]
+        for j in range(i + 1, len(ordered)):
+            p_other = ordered[j]
+            s_other = p_other["slug"]
+            if s_other in dup or p_other.get("section", "") == sec_i:
+                continue
+            sh_j = page_shingles[j]
+            if not sh_j:
+                continue
+            union_sz = len(sh_i | sh_j)
+            if union_sz > 0 and (len(sh_i & sh_j) / union_sz) >= threshold:
+                dup[s_other] = s_canon
+    return dup
 
 
 # ------------------------------------------------------------------ 3. compile
@@ -127,8 +167,17 @@ def compile_topic(topic: str, member_facts: list[tuple[str, str]], related_facts
     member_facts / related_facts: [(slug, fact)]. Related facts come from pages NOT tagged with this
     topic; they are what lets the compiler notice cross-page conflicts. duplicates: [(dup, canonical)].
     """
-    # Part 4 — TODO: format the facts by source, call the strong model
-    raise NotImplementedError("TODO(Part 4): format the facts by source, call the strong model")
+    def _fmt(items: list[tuple[str, str]]) -> str:
+        return "\n".join(f"- [{slug}] {fact}" for slug, fact in items) or "(none)"
+
+    dup_text = "\n".join(f"- {d} (near-duplicate of {c})" for d, c in duplicates) or "(none)"
+    prompt = (
+        f"Topic: {topic} — {TOPICS.get(topic, '')}\n\n"
+        f"Member facts:\n{_fmt(member_facts)}\n\n"
+        f"Related facts from other pages:\n{_fmt(related_facts)}\n\n"
+        f"Near-duplicates:\n{dup_text}"
+    )
+    return llm.chat(prompt, system=COMPILE_SYSTEM, tier="strong", max_tokens=1500).strip()
 
 
 def build(limit: int | None = None) -> dict:
